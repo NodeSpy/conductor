@@ -174,7 +174,19 @@ func TestFlowWaitingRunKeepsOtherEvents(t *testing.T) {
 	eng, _, _, _ := buildFlowEngine(t, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = eng.Run(ctx) }()
+	// The engine loop's part: an event the engine emits is processed. Only
+	// after the slot frees does one arrive, so it never overlaps the
+	// process calls below.
+	go func() {
+		for {
+			select {
+			case tr := <-eng.ch:
+				eng.process(ctx, tr)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	eng.acquire(context.Background())
 	gateConnMu.Lock()
 	gateConnCalls = nil
