@@ -174,6 +174,63 @@ func TestDetectorReportsAProcessItCannotSee(t *testing.T) {
 	}
 }
 
+// A process that has exited and waits to be reaped is not one that hides:
+// the kernel refuses its descriptors, and every short-lived command a build
+// runs is in that state for an instant.
+func TestDetectorDoesNotReportAnExitedProcess(t *testing.T) {
+	marker := newMarker()
+	c := exec.Command("true")
+	c.Env = append(os.Environ(), markerEnv+"="+marker)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { waitOnce(c) })
+	pid := strconv.Itoa(c.Process.Pid)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := os.ReadFile("/proc/" + pid + "/stat")
+		if i := strings.LastIndexByte(string(b), ')'); i >= 0 && strings.HasPrefix(string(b[i+1:]), " Z") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the child never exited")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.ReadDir("/proc/" + pid + "/fd"); err == nil {
+		t.Skip("this kernel lets the watcher read an exited process's descriptors")
+	}
+	var kinds []string
+	d := &detector{run: "r", allow: map[string]bool{}, marker: marker, signal: signalProc, reported: map[string]bool{},
+		event: func(_ string, f map[string]any) { kinds = append(kinds, f["kind"].(string)+" "+f["reason"].(string)) }}
+	d.list = listProcs(marker, d.isRoot)
+	d.started(c.Process.Pid)
+	d.scan()
+	if len(kinds) != 0 {
+		t.Fatalf("an exited process was reported: %v", kinds)
+	}
+}
+
+// What /proc says of a process the watcher was refused: one that has exited
+// (no memory, no other thread) is not hidden; one that still runs is, even
+// when only its first thread has exited.
+func TestHiddenByStatus(t *testing.T) {
+	const what = "its descriptors cannot be read"
+	for _, tc := range []struct {
+		name, status, want string
+	}{
+		{"running, undumpable", "State:\tS (sleeping)\nUid:\t7\t7\t7\t7\nVmSize:\t  1024 kB\nThreads:\t1\nCapEff:\t0000000000000000\n", what},
+		{"exited", "State:\tZ (zombie)\nUid:\t7\t7\t7\t7\nThreads:\t1\nCapEff:\t0000000000000000\n", ""},
+		{"first thread exited, others run", "State:\tZ (zombie)\nUid:\t7\t7\t7\t7\nThreads:\t3\nCapEff:\t0000000000000000\n", what},
+		{"another user's", "State:\tS (sleeping)\nUid:\t7\t0\t0\t0\nVmSize:\t  1024 kB\nThreads:\t1\nCapEff:\t0000000000000000\n", ""},
+		{"holds a capability", "State:\tS (sleeping)\nUid:\t7\t7\t7\t7\nVmSize:\t  1024 kB\nThreads:\t1\nCapEff:\t0000000000003000\n", ""},
+	} {
+		if got := hiddenByStatus(tc.status, "7", what); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A watcher that cannot list processes reports itself blind after a
 // passing failure or two: an alert by default, the launch killed when it
 // enforces it. A platform with no watcher is not a blind one.
