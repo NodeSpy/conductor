@@ -177,6 +177,18 @@ func (p *Progress) Queued(reason string, ahead int) {
 	if p == nil {
 		return
 	}
+	text := "queued — waiting for " + reason
+	switch {
+	case ahead == 0:
+		text += " (next)"
+	case ahead > 0:
+		text += fmt.Sprintf(" (%d ahead)", ahead)
+	}
+	// What to report is set before the head is read: nothing is sent until
+	// that read lands, and what it sends must already say the run is queued.
+	p.update(func() {
+		p.state, p.text, p.source, p.ahead = ProgressQueued, text, "lifecycle", ahead
+	})
 	p.mu.Lock()
 	needBase, ctx, t := p.base == nil && !p.reading, p.ctx, p.t
 	p.reading = p.reading || needBase
@@ -195,16 +207,6 @@ func (p *Progress) Queued(reason string, ahead int) {
 			})
 		}()
 	}
-	text := "queued — waiting for " + reason
-	switch {
-	case ahead == 0:
-		text += " (next)"
-	case ahead > 0:
-		text += fmt.Sprintf(" (%d ahead)", ahead)
-	}
-	p.update(func() {
-		p.state, p.text, p.source, p.ahead = ProgressQueued, text, "lifecycle", ahead
-	})
 }
 
 // begin is the run starting: from here the hooks see the run's own scope and
