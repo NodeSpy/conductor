@@ -132,18 +132,19 @@ type Engine struct {
 	affinity    *controller.Affinity    // keyed live sessions (session:); nil = every dispatch fresh
 	pausePath   string                  // control file; present = paused (toggled by pause/resume, no restart)
 	ch          chan core.Trigger
-	secrets     *secrets.Resolver       // redacts argv/errors/output tails on audit + log surfaces
-	sem         *slots                  // concurrent-agent cap; nil = unlimited
-	held        heldLevel               // cursor-carrying level events the live gate skipped; see heldlevel.go
-	groupWarn   sync.Map                // FlowRefs whose group key already failed once (log once, not per event)
-	runWait     sync.Map                // "key|run id" → last in-progress status logged (a fail-fast matrix emits dozens of failing_checks per run)
-	earlyDone   sync.Map                // dispatch id → step.done reason, for a done that arrived while its dispatch was in flight (consumed at the step boundary)
-	queuedMu    sync.Mutex              // guards queued
-	queued      map[string]core.Trigger // flow runs waiting for a slot, by queuedFlowKey → newest trigger
-	queuedRec   map[string]bool         // queued runs whose record is persisted (guarded by queuedMu); see putQueuedRun
-	inflight    map[string]int          // flow runs queued or running, by inFlightKey (guarded by queuedMu); see trackInFlight
-	runCaps     runCaps                 // policy.concurrency.max_runs pools, per scope
-	closedAt    map[string]time.Time    // PR key → when its _closed arrived (guarded by queuedMu); see closedSince
+	secrets     *secrets.Resolver         // redacts argv/errors/output tails on audit + log surfaces
+	sem         *slots                    // concurrent-agent cap; nil = unlimited
+	held        heldLevel                 // cursor-carrying level events the live gate skipped; see heldlevel.go
+	groupWarn   sync.Map                  // FlowRefs whose group key already failed once (log once, not per event)
+	runWait     sync.Map                  // "key|run id" → last in-progress status logged (a fail-fast matrix emits dozens of failing_checks per run)
+	earlyDone   sync.Map                  // dispatch id → step.done reason, for a done that arrived while its dispatch was in flight (consumed at the step boundary)
+	queuedMu    sync.Mutex                // guards queued
+	queued      map[string]core.Trigger   // flow runs waiting for a slot, by queuedFlowKey → newest trigger
+	queuedRec   map[string]bool           // queued runs whose record is persisted (guarded by queuedMu); see putQueuedRun
+	queuedNext  map[string][]core.Trigger // other events for a waiting run's flow+target, oldest first (guarded by queuedMu); see coalesceQueued
+	inflight    map[string]int            // flow runs queued or running, by inFlightKey (guarded by queuedMu); see trackInFlight
+	runCaps     runCaps                   // policy.concurrency.max_runs pools, per scope
+	closedAt    map[string]time.Time      // PR key → when its _closed arrived (guarded by queuedMu); see closedSince
 	// targetRuns: live bound runs per target key, cancelled when it closes;
 	// dispatchTargets: dispatch id → its target, for the push gate (both
 	// guarded by queuedMu; see targetstop.go).

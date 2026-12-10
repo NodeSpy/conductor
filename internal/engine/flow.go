@@ -94,15 +94,25 @@ func (e *Engine) processFlow(ctx context.Context, t core.Trigger, act config.Act
 	// restart drop the batch while dedup suppressed redelivery — silent
 	// loss. Grouped events record at flush time instead (see runBatch).
 	grouped := spec.Group != nil
-	if !shadow && !grouped && e.coalesceQueued(t) {
-		// Committed to the waiting run: consume a dedup signature so a
-		// redelivery stays suppressed, but don't count a live-gated attempt —
-		// it hasn't run.
-		if !t.LevelTriggered() && !t.Force {
-			_ = e.store.Record(key, dkind, t.Dedup, head)
+	if !shadow && !grouped {
+		switch e.coalesceQueued(t) {
+		case queuedFolded:
+			// Committed to the waiting run: consume a dedup signature so a
+			// redelivery stays suppressed, but don't count a live-gated
+			// attempt — it hasn't run.
+			if !t.LevelTriggered() && !t.Force {
+				_ = e.store.Record(key, dkind, t.Dedup, head)
+			}
+			e.log("%s already waiting for an agent slot — coalesced (newest event kept)", tag(t))
+			return
+		case queuedBehind:
+			// Nothing is recorded: it is accepted when its turn comes, and
+			// until then a redelivery finds it here.
+			e.log("%s is another event for a run already waiting for an agent slot — it runs next", tag(t))
+			return
+		case queuedBehindAlready:
+			return
 		}
-		e.log("%s already waiting for an agent slot — coalesced (newest event kept)", tag(t))
-		return
 	}
 	if !shadow && !grouped {
 		if t.LevelTriggered() || t.Force {
@@ -195,6 +205,10 @@ func (e *Engine) startFlowRun(ctx context.Context, t core.Trigger, spec config.T
 		}
 		persisted := e.queuedRec[qk]
 		delete(e.queuedRec, qk)
+		// The other events that arrived for this flow+target while it
+		// waited: each is its own run, after this one.
+		next := e.queuedNext[qk]
+		delete(e.queuedNext, qk)
 		// Counted in flight as it leaves the queue, under the same lock: a
 		// redelivery never finds it in neither.
 		var untrack func()
@@ -205,9 +219,12 @@ func (e *Engine) startFlowRun(ctx context.Context, t core.Trigger, spec config.T
 		if !ok {
 			// Shutdown while waiting: a run under a cap keeps its queued
 			// record and is re-queued on restart; any other, the sweep
-			// re-derives.
+			// re-derives (as it does the events behind it, never recorded).
 			prog.Close()
 			return
+		}
+		for _, n := range next {
+			e.Emit(context.WithoutCancel(ctx), n)
 		}
 		defer untrack()
 		defer e.release()
@@ -386,23 +403,52 @@ func (e *Engine) liveFor(ctx context.Context, t core.Trigger, act config.Action,
 	return e.hasLiveAgentFor(ctx, act, key, t.Kind) || e.flowInFlight(t, act)
 }
 
-// coalesceQueued folds t into an identical flow+target run already waiting for
-// a slot, keeping the newest event, and reports whether it did. Without it a
-// sweep re-emitting a still-pending review_requested every pass would stack a
-// duplicate run per pass behind the cap — and record an attempt for each, so a
-// review could park before it ever ran.
-func (e *Engine) coalesceQueued(t core.Trigger) bool {
+// What coalesceQueued did with an event.
+const (
+	queuedNone          = iota // no run of its flow+target is waiting: it starts one
+	queuedFolded               // it replaced the waiting run's event
+	queuedBehind               // another event: kept to run after the waiting one
+	queuedBehindAlready        // a redelivery of one already kept
+)
+
+// coalesceQueued folds t into a run of the same flow+target already waiting
+// for a slot, and reports what it did.
+//
+// The same event again (a level-triggered condition a poll re-derives, or an
+// event with the waiting one's dedup signature) replaces the waiting one, the
+// newest kept. Without it a sweep re-emitting a still-pending review_requested
+// every pass would stack a duplicate run per pass behind the cap — and record
+// an attempt for each, so a review could park before it ever ran.
+//
+// Another event (its own dedup signature) is not the waiting one over again:
+// replacing either with the other would record one as handled that no run
+// ever saw. It is kept, in arrival order, and emitted when the waiting run
+// starts, to be the next run.
+func (e *Engine) coalesceQueued(t core.Trigger) int {
 	qk := queuedFlowKey(t)
 	e.queuedMu.Lock()
 	defer e.queuedMu.Unlock()
-	if _, ok := e.queued[qk]; !ok {
-		return false
+	waiting, ok := e.queued[qk]
+	if !ok {
+		return queuedNone
+	}
+	if !t.LevelTriggered() && t.Dedup != "" && waiting.Dedup != "" && t.Dedup != waiting.Dedup {
+		for _, n := range e.queuedNext[qk] {
+			if n.Dedup == t.Dedup {
+				return queuedBehindAlready
+			}
+		}
+		if e.queuedNext == nil {
+			e.queuedNext = map[string][]core.Trigger{}
+		}
+		e.queuedNext[qk] = append(e.queuedNext[qk], t)
+		return queuedBehind
 	}
 	e.queued[qk] = t
 	if e.queuedRec[qk] {
 		e.putQueuedRun(t)
 	}
-	return true
+	return queuedFolded
 }
 
 // queuedRunPrefix marks a persisted run that has not started: it waits for a

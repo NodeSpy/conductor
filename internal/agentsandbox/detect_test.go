@@ -163,11 +163,17 @@ func TestTripwireCatchesEveryRead(t *testing.T) {
 		w.poll = 10 * time.Millisecond
 	}
 	stop := make(chan struct{})
-	defer close(stop)
+	var watching sync.WaitGroup
+	stopWatching := sync.OnceFunc(func() { close(stop); watching.Wait() })
+	defer stopWatching()
 	hits := make(chan string, 8)
 	for _, w := range ws {
 		w := w
-		go w.watch(stop, func(string) { hits <- w.rel })
+		watching.Add(1)
+		go func() {
+			defer watching.Done()
+			w.watch(stop, func(string) { hits <- w.rel })
+		}()
 	}
 	// A read gets a believable credential, and is seen.
 	b, err := os.ReadFile(filepath.Join(home, ".ssh", "id_ed25519"))
@@ -201,7 +207,9 @@ func TestTripwireCatchesEveryRead(t *testing.T) {
 		t.Fatalf("a replaced decoy counted as read: %s", h)
 	default:
 	}
-	// Off: removed, so no reader ever hangs.
+	// Off: removed, so no reader ever hangs. Nothing watches by then (a
+	// watcher plants a missing decoy again).
+	stopWatching()
 	removeTripwires(home)
 	if _, err := os.Lstat(filepath.Join(home, ".ssh", "id_rsa")); !os.IsNotExist(err) {
 		t.Fatal("decoy left with detection off")

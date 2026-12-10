@@ -140,17 +140,34 @@ func enrich(p *procInfo) {
 	}
 }
 
-// hiddenReason is why a launch process cannot be read, or "" when it runs
-// with privilege the operator does not have (a set-user-ID or file-capability
-// binary: what it does is not the agent's code, and the watcher, the
-// operator's, cannot see into it by design).
+// hiddenReason is why a launch process cannot be read, or "" when that says
+// nothing against it: it runs with privilege the operator does not have (a
+// set-user-ID or file-capability binary: what it does is not the agent's
+// code, and the watcher, the operator's, cannot see into it by design), or it
+// has exited and only waits to be reaped.
 func hiddenReason(pid int, what string) string {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			// Reaped between the two reads: nothing is left to see.
+			return ""
+		}
 		return what
 	}
-	uid := strconv.Itoa(os.Getuid())
-	for _, line := range strings.Split(string(b), "\n") {
+	return hiddenByStatus(string(b), strconv.Itoa(os.Getuid()), what)
+}
+
+// hiddenByStatus is hiddenReason on the text of /proc/<pid>/status.
+//
+// The kernel refuses the descriptors of a process that has exited (it has no
+// address space, so /proc lists what it left as root's): every short-lived
+// build tool is one for an instant, and it holds no descriptor and runs no
+// code. Such a process shows no Vm* lines. One whose first thread exited
+// while others run on shows none either and is refused the same way, and
+// that one is still running: only a process with no other thread is done.
+func hiddenByStatus(status, uid, what string) string {
+	hasMemory, threads := false, 0
+	for _, line := range strings.Split(status, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
 			continue
@@ -166,7 +183,14 @@ func hiddenReason(pid int, what string) string {
 			if strings.Trim(f[1], "0") != "" {
 				return ""
 			}
+		case "VmSize:":
+			hasMemory = true
+		case "Threads:":
+			threads, _ = strconv.Atoi(f[1])
 		}
+	}
+	if !hasMemory && threads <= 1 {
+		return ""
 	}
 	return what
 }

@@ -135,8 +135,8 @@ func TestFlowWaitForSlotDoesNotBlockTheLoop(t *testing.T) {
 	waitCond(t, "flow run after the slot freed", func() bool { return gateCalls() > before })
 }
 
-// A second trigger for a flow+target that is already waiting folds into it:
-// one run, carrying the newest event.
+// The same event delivered again while its run waits for a slot folds into
+// it: one run, carrying the newest delivery.
 func TestFlowWaitingRunCoalescesNewestEvent(t *testing.T) {
 	cfg := "policy: { concurrency: { max_agents: 1 } }\n" + gateCfg
 	eng, _, _, _ := buildFlowEngine(t, cfg)
@@ -147,7 +147,8 @@ func TestFlowWaitingRunCoalescesNewestEvent(t *testing.T) {
 
 	older := flowTrigger("c1")
 	older.Context = map[string]any{"msg": "older"}
-	newer := flowTrigger("c2")
+	newer := flowTrigger("c1")
+	newer.Force = true // a redelivery the dedup gate lets through
 	newer.Context = map[string]any{"msg": "newer"}
 	eng.process(context.Background(), older)
 	eng.process(context.Background(), newer)
@@ -162,6 +163,53 @@ func TestFlowWaitingRunCoalescesNewestEvent(t *testing.T) {
 	}
 	if got, _ := gateConnCalls[0]["text"].(string); !strings.Contains(got, "newer") {
 		t.Fatalf("ran with %q, want the newest event", got)
+	}
+}
+
+// Other events for a flow+target whose run is waiting for a slot are not that
+// run's event over again: each gets its own run, in the order they arrived,
+// and a redelivery of one of them adds none.
+func TestFlowWaitingRunKeepsOtherEvents(t *testing.T) {
+	cfg := "policy: { concurrency: { max_agents: 1 } }\n" + gateCfg
+	eng, _, _, _ := buildFlowEngine(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The engine loop's part: an event the engine emits is processed. Only
+	// after the slot frees does one arrive, so it never overlaps the
+	// process calls below.
+	go func() {
+		for {
+			select {
+			case tr := <-eng.ch:
+				eng.process(ctx, tr)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	eng.acquire(context.Background())
+	gateConnMu.Lock()
+	gateConnCalls = nil
+	gateConnMu.Unlock()
+
+	for _, ev := range []struct{ dedup, msg string }{{"c1", "first"}, {"c2", "second"}, {"c3", "third"}, {"c2", "second"}} {
+		tr := flowTrigger(ev.dedup)
+		tr.Context = map[string]any{"msg": ev.msg}
+		eng.process(context.Background(), tr)
+	}
+	eng.release()
+
+	waitCond(t, "a run per event", func() bool { return gateCalls() == 3 })
+	time.Sleep(50 * time.Millisecond)
+	gateConnMu.Lock()
+	defer gateConnMu.Unlock()
+	var got []string
+	for _, c := range gateConnCalls {
+		text, _ := c["text"].(string)
+		got = append(got, text)
+	}
+	if len(got) != 3 || !strings.Contains(got[0], "first") || !strings.Contains(got[1], "second") || !strings.Contains(got[2], "third") {
+		t.Fatalf("runs %q, want first, second, third", got)
 	}
 }
 
