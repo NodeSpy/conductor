@@ -82,8 +82,13 @@ The key is a template over the run's data, like `group.key`. While a run holding
 a rendered key is in flight, a run of any trigger whose key renders the same
 waits, first in first out, and then runs. The wait is logged as
 `waiting on <key> (held by <trigger>)`. Runs with different keys never wait on
-each other. A trigger's own repeat event, while its run is waiting, folds into
-that wait and the newest event is kept. Nothing is dropped. A run still waiting
+each other. While a trigger's run is waiting, a redelivery of the same event
+(same cursor id, else same dedup signature), or a newer state of a
+level-triggered condition, folds into it and the newest delivery is kept. A
+different event (another comment or review) is queued behind it and gets its
+own run, in arrival order. At most 32 runs queue per trigger and target; one
+past that is dropped and logged, unrecorded, so a sweep or a redelivery brings
+it back. A run still waiting
 when the daemon stops is re-queued at the next start, after the run that held
 the key has resumed. The key is taken before `policy.concurrency.max_runs` and
 the agent slot (`max_agents`).
