@@ -878,7 +878,7 @@ code.
 | D6 | `internal/engine/slots.go:21-26` | `review_requested` gets high priority | SEM `priority: interactive` |
 | D7 | `internal/dispatch/paseo.go:1232, 1243-1262` | `isFeedbackKind` (`new_comment‖changes_requested`) adopts the workspace via `head_ref` | SEM `feedback` + `revision.branch` |
 | D8 | `internal/dispatch/paseo.go:1183-1214` | `queueOrAdopt`; skip a `CatchUp` when an agent is live | generic (kept), keyed `(instance,key)` |
-| D9 | `internal/engine/engine.go:840-843, 911`; `engine/flow.go:86-95,259-268,343-348` | `kind#variant` signature dedupe, `coalesceQueued` | generic (kept) |
+| D9 | `internal/engine/engine.go:840-843, 911`; `engine/flow.go:86-95,259-268,343-348` | `kind#variant` signature dedupe, `enqueueFlowRun` | generic (kept) |
 | D10 | `internal/inbound/target.go:68-103` | `DeliveryDedup` "copied from the github integration" | moves to `pkg/sourcekit` (SDK), used by plugins |
 | D11 | `internal/config/config.go:189-192` | `AdoptOpenWorkspaces` documented for `new_comment`/`changes_requested` | SEM `feedback` |
 
